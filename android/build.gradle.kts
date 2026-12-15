@@ -16,6 +16,22 @@ subprojects {
     project.layout.buildDirectory.value(newSubprojectBuildDir)
 }
 subprojects {
+    pluginManager.withPlugin("com.android.base") {
+        val androidExtension = extensions.getByType(com.android.build.gradle.BaseExtension::class.java)
+        tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+            compilerOptions {
+                jvmTarget.set(
+                    project.provider {
+                        org.jetbrains.kotlin.gradle.dsl.JvmTarget.fromTarget(
+                            androidExtension.compileOptions.targetCompatibility.toString()
+                        )
+                    }
+                )
+            }
+        }
+    }
+}
+subprojects {
     project.evaluationDependsOn(":app")
 }
 
