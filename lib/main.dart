@@ -16,18 +16,22 @@ import 'theme/app_theme.dart';
 void main() async {
   WidgetsBinding widgetsBinding = WidgetsFlutterBinding.ensureInitialized();
   FlutterNativeSplash.preserve(widgetsBinding: widgetsBinding);
-  
-  await Firebase.initializeApp(
-    options: DefaultFirebaseOptions.currentPlatform,
-  );
 
-  // Register background message handler (must be top-level function)
-  FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
+  try {
+    await Firebase.initializeApp(
+      options: DefaultFirebaseOptions.currentPlatform,
+    ).timeout(const Duration(seconds: 6));
 
-  // Initialise FCM (permissions, token, foreground listener) without blocking the UI
-  FcmService().init().catchError((e) {
-    debugPrint('FCM Init error: $e');
-  });
+    // Register background message handler (must be top-level function)
+    FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
+
+    // Initialise FCM (permissions, token, foreground listener) without blocking the UI
+    FcmService().init().catchError((e) {
+      debugPrint('FCM Init error: $e');
+    });
+  } catch (e) {
+    debugPrint('Firebase startup error: $e');
+  }
 
   // Immersive system UI for premium feel
   SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(
@@ -37,26 +41,7 @@ void main() async {
     systemNavigationBarIconBrightness: Brightness.light,
   ));
 
-  // Determine home title
-  String homeTitle = 'Tisra Netra';
-  final user = FirebaseAuth.instance.currentUser;
-  if (user != null) {
-    await LanguagePreferenceService().loadForCurrentUser();
-    try {
-      final doc = await FirebaseFirestore.instance.collection('users').doc(user.uid).get();
-      final userType = doc.data()?['userType'] as String?;
-      final name = doc.data()?['name'] as String?;
-      if (userType != null && userType.toLowerCase() == 'volunteer') {
-        homeTitle = ' $userType';
-      } else {
-        homeTitle = ' $name';
-      }
-    } catch (e) {
-      // Fallback to default
-    }
-  }
-
-  runApp(MyApp(homeTitle: homeTitle));
+  runApp(const MyApp(homeTitle: 'Tisra Netra'));
 }
 
 class MyApp extends StatefulWidget {
@@ -68,10 +53,46 @@ class MyApp extends StatefulWidget {
 }
 
 class _MyAppState extends State<MyApp> {
+  late String _homeTitle = widget.homeTitle;
+
   @override
   void initState() {
     super.initState();
     FlutterNativeSplash.remove();
+    _loadUserStartupData();
+  }
+
+  Future<void> _loadUserStartupData() async {
+    try {
+      final user = FirebaseAuth.instance.currentUser;
+      if (user == null) return;
+
+      final doc = await FirebaseFirestore.instance
+          .collection('users')
+          .doc(user.uid)
+          .get()
+          .timeout(const Duration(seconds: 4));
+
+      final data = doc.data();
+      if (data == null) return;
+
+      final lang = data['preferredLanguage'] as String?;
+      if (lang != null) {
+        LanguagePreferenceService().setPreference(lang);
+      }
+
+      final userType = data['userType'] as String?;
+      final name = data['name'] as String?;
+      final resolvedTitle = (userType != null && userType.toLowerCase() == 'volunteer')
+          ? ' $userType'
+          : (name != null && name.isNotEmpty ? ' $name' : null);
+
+      if (resolvedTitle != null && mounted) {
+        setState(() => _homeTitle = resolvedTitle);
+      }
+    } catch (e) {
+      debugPrint('Startup user data load error: $e');
+    }
   }
 
   @override
@@ -81,7 +102,7 @@ class _MyAppState extends State<MyApp> {
       title: 'Tisra Netra',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.darkTheme,
-      home: HomeScreen(title: widget.homeTitle),
+      home: HomeScreen(title: _homeTitle),
       // Named route used by FcmService to navigate volunteers to video call
       onGenerateRoute: (settings) {
         if (settings.name == '/video_call') {

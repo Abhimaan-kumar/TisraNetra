@@ -44,7 +44,8 @@ class LanguagePreferenceService {
       final doc = await FirebaseFirestore.instance
           .collection('users')
           .doc(uid)
-          .get();
+          .get()
+          .timeout(const Duration(seconds: 4));
       final lang = doc.data()?['preferredLanguage'] as String?;
       _preferredLanguage = (lang == 'Hindi' || lang == hindi) ? hindi : english;
       debugPrint('LanguagePreferenceService: loaded "$_preferredLanguage"');
