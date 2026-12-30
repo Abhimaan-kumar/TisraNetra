@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'language_preference_service.dart';
 
@@ -41,10 +41,14 @@ class SceneCaptioningResult {
 }
 
 class SceneCaptioningService {
-  static const String _apiKey = String.fromEnvironment(
-    'GEMINI_VISION_API_KEY',
-    defaultValue: String.fromEnvironment('GEMINI_API_KEY'),
-  );
+  static const String _visionApiKey = String.fromEnvironment('GEMINI_VISION_API_KEY');
+  static const String _defaultApiKey = String.fromEnvironment('GEMINI_API_KEY');
+
+  static List<String> get _apiKeys => [
+        if (_visionApiKey.isNotEmpty) _visionApiKey,
+        if (_defaultApiKey.isNotEmpty && _defaultApiKey != _visionApiKey)
+          _defaultApiKey,
+      ];
 
   static const List<String> _models = [
     'gemini-2.5-flash-lite',
@@ -55,48 +59,69 @@ class SceneCaptioningService {
       'https://generativelanguage.googleapis.com/v1beta/models';
 
   String? _workingModel;
+  String? _workingKey;
 
-  Future<SceneCaptioningResult?> captureSceneCaptioning(List<Uint8List> imagesBytesList) async {
+  Future<SceneCaptioningResult?> captureSceneCaptioning(
+    List<Uint8List> imagesBytesList,
+  ) async {
     if (imagesBytesList.isEmpty) return null;
-    if (_workingModel != null) {
-      try {
-        return await _callModel(_workingModel!, imagesBytesList);
-      } catch (e) {
-        final msg = e.toString().toLowerCase();
-        if (msg.contains('quota') || msg.contains('429') ||
-            msg.contains('rate')) {
-          _workingModel = null;
-        } else {
-          rethrow;
-        }
-      }
+
+    final keys = _apiKeys;
+    if (keys.isEmpty) {
+      throw Exception(
+        'Gemini API key not configured. Build with --dart-define-from-file=.env',
+      );
     }
 
-    for (final model in _models) {
-      try {
-        print('Trying: $model');
-        final result = await _callModel(model, imagesBytesList);
-        if (result != null) {
-          _workingModel = model;
-          print('Using: $model');
-          return result;
-        }
-      } catch (e) {
-        final msg = e.toString().toLowerCase();
-        if (msg.contains('quota') || msg.contains('429') ||
-            msg.contains('rate')) {
-          print('Quota hit on $model, trying next...');
+    final keyOrder = [
+      if (_workingKey != null && keys.contains(_workingKey)) _workingKey!,
+      ...keys.where((k) => k != _workingKey),
+    ];
+
+    _PermissionDeniedException? lastPermissionError;
+    var hitQuota = false;
+
+    for (final apiKey in keyOrder) {
+      final modelOrder = [
+        if (_workingModel != null) _workingModel!,
+        ..._models.where((m) => m != _workingModel),
+      ];
+
+      for (final model in modelOrder) {
+        try {
+          debugPrint('SceneCaptioning: trying $model');
+          final result = await _callModel(model, apiKey, imagesBytesList);
+          if (result != null) {
+            _workingModel = model;
+            _workingKey = apiKey;
+            return result;
+          }
+        } on _PermissionDeniedException catch (e) {
+          debugPrint('SceneCaptioning: permission denied ($e)');
+          lastPermissionError = e;
+          break;
+        } on _QuotaExceededException catch (e) {
+          debugPrint('SceneCaptioning: quota exceeded on $model ($e)');
+          hitQuota = true;
           continue;
         }
-        rethrow;
       }
     }
 
-    throw Exception('All models quota exceeded. Please wait.');
+    if (lastPermissionError != null) {
+      throw Exception(lastPermissionError.message);
+    }
+    if (hitQuota) {
+      throw Exception('All models quota exceeded. Please wait.');
+    }
+    return null;
   }
 
   Future<SceneCaptioningResult?> _callModel(
-      String model, List<Uint8List> imagesBytesList) async {
+    String model,
+    String apiKey,
+    List<Uint8List> imagesBytesList,
+  ) async {
     final List<Map<String, dynamic>> parts = [];
 
     for (final bytes in imagesBytesList) {
@@ -142,22 +167,30 @@ class SceneCaptioningService {
     });
 
     final url =
-        Uri.parse('$_baseUrl/$model:generateContent?key=$_apiKey');
+        Uri.parse('$_baseUrl/$model:generateContent?key=$apiKey');
 
-    print('POST → $model');
+    debugPrint('POST → $model');
     final response = await http
         .post(url,
             headers: {'Content-Type': 'application/json'},
             body: body)
         .timeout(const Duration(seconds: 20));
 
-    print('${response.statusCode} ← $model');
-    print('Body: ${response.body}');
+    debugPrint('${response.statusCode} ← $model');
+
+    if (response.statusCode == 401 || response.statusCode == 403) {
+      String message = 'HTTP ${response.statusCode}';
+      try {
+        final err = jsonDecode(response.body);
+        message = err['error']?['message']?.toString() ?? message;
+      } catch (_) {}
+      throw _PermissionDeniedException(message);
+    }
 
     if (response.statusCode == 429 ||
         (response.statusCode != 200 &&
             response.body.contains('quota'))) {
-      throw Exception('Quota exceeded for $model. ${response.body}');
+      throw _QuotaExceededException('Quota exceeded for $model.');
     }
 
     if (response.statusCode != 200) {
@@ -240,4 +273,18 @@ class SceneCaptioningService {
         lower.contains('child')) return 'people nearby';
     return 'indoor space';
   }
+}
+
+class _PermissionDeniedException implements Exception {
+  final String message;
+  const _PermissionDeniedException(this.message);
+  @override
+  String toString() => message;
+}
+
+class _QuotaExceededException implements Exception {
+  final String message;
+  const _QuotaExceededException(this.message);
+  @override
+  String toString() => message;
 }
